@@ -121,3 +121,11 @@ This entry covers `/weekly-picks`. **File a strategy-change form for this entry.
 - **What:** an optional seven-member committee of Claude Code subagents (Macro Strategist, Equity Research Analysts, NBA Scout, Politician Tracker, Risk Manager, LeBron, Portfolio Manager) reads Python-written packets and writes memos. The Risk Manager's vetoes and haircuts are applied by Python. The PM may move at most 3 names from the quant portfolio and hold cash between the regime target and 10 points above it. The validator enforces every bound. The plain `python -m src.run_pipeline` path is unchanged.
 - **Why:** to add qualitative review of the quant picks, within limits Python enforces.
 - **Evidence:** none. LLM judgment is untested, and persona agents add perspective, not evidence.
+
+## Weekly model: sector-diverse candidates — 2026-11-25
+
+This entry covers `src.run_pipeline` and `/weekly-picks`. **File a strategy-change form for this entry.**
+
+- **What:** the prompt's candidate list adds the best-scoring non-vetoed stock from each sector missing from the top 15 (`PROMPT_SECTOR_EXTRAS` = 1), drawn only from the top-50 news funnel so each has a full firm report. Set it to 0 to turn this off. Selection rules, limits, and committee bounds are unchanged.
+- **Why:** on 2026-11-25 every non-vetoed candidate sat in Health Care or Energy (both capped at 35%), BBY, or haircut CRWD, so equity could reach only 83% and every PM attempt failed the 15% cash ceiling.
+- **Evidence:** none on returns. It widens the PM's choices; it does not change scores.

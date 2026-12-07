@@ -350,3 +350,28 @@ def test_placeholder_rules_match_settings():
     old, new = placeholder("2030-01-15"), build_instructions(RUN, UntrustedBlocks("T"))
     for rule in rules:
         assert rule in old and rule in new
+
+
+def test_candidates_add_best_name_from_each_missing_sector(monkeypatch):
+    from src import run_pipeline
+    from src.build_weight_prompt import candidates
+    monkeypatch.setattr(settings, "PROMPT_TOP_CANDIDATES", 3)
+    evidence = run_pipeline.build_run(universe_prices(), RUN, NOW)
+    base = candidates(evidence)
+    top3 = list(base.index[:3])
+    covered = {evidence.universe[t] for t in top3}
+    held = set(evidence.review["ticker"]) if len(evidence.review) else set()
+    extras = [t for t in base.index[3:] if t not in held]
+    assert extras, "expected sector extras"
+    sectors = [evidence.universe[t] for t in extras]
+    assert len(sectors) == len(set(sectors))
+    assert not covered & set(sectors)
+    assert set(extras) <= set(evidence.deep_tickers)
+    assert not set(extras) & set(evidence.vetoed)
+    from src.build_weight_prompt import selectable_tickers
+    ok = set(selectable_tickers(evidence)) & set(evidence.deep_tickers)
+    order = [t for t in evidence.final_scores.index if t in ok and t not in evidence.vetoed and t not in top3]
+    for t in extras:  # each extra is its sector's best-scoring open name in the news funnel
+        assert t == next(u for u in order if evidence.universe.get(u) == evidence.universe[t])
+    monkeypatch.setattr(settings, "PROMPT_SECTOR_EXTRAS", 0)
+    assert len(candidates(evidence)) == len(top3) + len(held - set(top3))

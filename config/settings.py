@@ -238,6 +238,7 @@ SECTOR_ETFS = {
 
 # Weight prompt.
 PROMPT_TOP_CANDIDATES = 15
+PROMPT_SECTOR_EXTRAS = 1      # per sector missing from the top list, drawn from the news funnel
 PROMPT_HEADLINES_PER_FIRM = 5
 PROMPT_MACRO_HEADLINES = 8
 PROMPT_MAX_FED_HEADLINES = 3

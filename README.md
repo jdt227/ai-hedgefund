@@ -107,7 +107,7 @@ To stay within free limits, the work narrows in steps:
 
 1. **All 503 stocks:** one batched, cached price download, scores, and sector tilt. Eligibility requires a price of at least $5, median 63-day dollar volume of at least $50M, and 252 sessions of history.
 2. **Top 50 plus every holding:** Finnhub news, sentiment, earnings, analyst trends, and SEC 8-Ks. Other stocks get sentiment 0 and are labeled "not fetched". They are not penalized.
-3. **Top 15 after vetoes plus every holding:** firm reports in the prompt.
+3. **Top 15 after vetoes, the best-scoring name from each sector missing from that list (drawn from the top 50, `PROMPT_SECTOR_EXTRAS`), plus every holding:** firm reports in the prompt.
 
 Measured on 2026-11-03: price download about 20 seconds; about 112 Finnhub and 56 SEC calls on a first run of the day, roughly 2-3 minutes in total. Same-day re-runs are cached and take seconds.
 

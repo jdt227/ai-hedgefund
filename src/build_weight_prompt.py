@@ -232,15 +232,33 @@ def selectable_tickers(evidence: RunEvidence) -> list[str]:
 
 
 def candidates(evidence: RunEvidence) -> pd.DataFrame:
-    """Top stocks by final score after vetoes, plus every holding, with overall rank."""
+    """Top stocks by final score after vetoes, the best name from each missing sector, and every holding."""
     selectable = evidence.final_scores[evidence.final_scores.index.isin(selectable_tickers(evidence))].copy()
     selectable["rank"] = range(1, len(selectable) + 1)
-    top = selectable[~selectable.index.isin(list(evidence.vetoed))].head(settings.PROMPT_TOP_CANDIDATES)
+    open_names = selectable[~selectable.index.isin(list(evidence.vetoed))]
+    top = open_names.head(settings.PROMPT_TOP_CANDIDATES)
+    top = pd.concat([top, _sector_extras(open_names, top.index, evidence)])
     held = _held(evidence)
     extra = [t for t in held if t not in top.index and t in evidence.final_scores.index]
     rows = evidence.final_scores.loc[extra].copy()
     rows["rank"] = selectable["rank"].reindex(rows.index)
     return pd.concat([top, rows]) if len(rows) else top
+
+
+def _sector_extras(open_names: pd.DataFrame, chosen: pd.Index, evidence: RunEvidence) -> pd.DataFrame:
+    """Best-ranked name from each sector the top list misses, so sector caps leave room to invest.
+
+    Only stocks that got news and catalysts (the deep funnel) qualify, so every extra has a full firm report.
+    """
+    per_sector = settings.PROMPT_SECTOR_EXTRAS
+    if per_sector <= 0:
+        return open_names.iloc[0:0]
+    covered = {evidence.universe.get(t) for t in chosen}
+    deep = set(evidence.deep_tickers)
+    pool = open_names[~open_names.index.isin(chosen) & open_names.index.isin(deep)]
+    sectors = pool.index.map(lambda t: evidence.universe.get(t))
+    pool = pool[~sectors.isin(list(covered)) & sectors.notna()]
+    return pool.groupby(pool.index.map(lambda t: evidence.universe.get(t)), sort=False).head(per_sector)
 
 
 def _held(evidence: RunEvidence) -> list[str]:
