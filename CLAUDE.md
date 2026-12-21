@@ -24,6 +24,7 @@ Always use the project venv (`.venv/bin/python`).
 .venv/bin/python -m src.validate_allocation runs/<run_id>/recommendation_reason.txt
 .venv/bin/python -m src.trade_list runs/<run_id>
 .venv/bin/python -m src.cli log-value <YYYY-MM-DD> <account value>
+.venv/bin/python -m src.backtest.run               # 2011-2026 test of the score and variants, ~2 min
 ```
 
 `/weekly-picks` can only be started by the user typing it (it has `disable-model-invocation`). Agent files load at session start, so edits to `.claude/agents/*.md` need a new session.
@@ -37,6 +38,7 @@ Always use the project venv (`.venv/bin/python`).
 - `src/validate_allocation.py`: Format, Product/Class rules, Strategy limits, Holdings actions, Committee bounds.
 - `src/trade_list.py`: ordered trades; class-only floor and compliance buys apply only when `CLASS_RULES_ACTIVE`.
 - `src/agents/`: packets, memo schemas, assembler, PM retry. `.claude/agents/`, `.claude/hooks/agent_guard.py`, `.claude/skills/weekly-picks/`.
+- `src/backtest/`: historical test of the weekly score (data, signals, engine, run). Method and latest results: `docs/backtest.md`. Test a scoring change here before adopting it.
 - `docs/strategy_changelog.md`: add an entry for every strategy change (what, why, evidence).
 
 ## Conventions
