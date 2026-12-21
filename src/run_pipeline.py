@@ -22,6 +22,7 @@ from config import settings
 from src import http_utils
 from src.agents.packets import write_packets
 from src.build_weight_prompt import RunEvidence, build_weight_prompt, prepare_sections
+from src.banned_products import is_etf
 from src.catalysts import run_catalysts, vetoes
 from src.create_submission_placeholders import create_submission_files
 from src.account.inputs import DEFAULT_ACCOUNT_DIR, load_account
@@ -93,6 +94,38 @@ def score_universe(prices: pd.DataFrame, close: pd.DataFrame | None, volume: pd.
         return add_standardized_scores(features), table
     eligible = table.index[table["eligible"]]
     return add_standardized_scores(features, settings.Z_SCORE_CAP, eligible), table
+
+
+def etf_tickers() -> list[str]:
+    """ETF candidates to download and score, when ETF scoring is on."""
+    return list(settings.ETF_CANDIDATES) if settings.USE_ETF_CANDIDATES and settings.UNIVERSE_MODE != "legacy33" else []
+
+
+def score_etfs(prices: pd.DataFrame, close: pd.DataFrame | None, volume: pd.DataFrame | None, held: list[str],
+               tilts: dict[str, float], overlays: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Score ETF candidates with the stock signals, ranked only against eligible ETFs.
+
+    Held ETFs outside the list are scored on the same scale but not ranked. Returns the
+    scored frame (with ``etf_rank`` and ``sector``) and the ETF eligibility table.
+    """
+    candidates = {t: s for t, s in settings.ETF_CANDIDATES.items() if t in prices.columns}
+    held_etfs = [t for t in held if is_etf(t) and t in prices.columns and t not in candidates]
+    if not candidates:
+        return pd.DataFrame(), pd.DataFrame(columns=["eligible", "reason"])
+    table = eligibility_table(candidates, prices, close, volume)
+    tickers = list(candidates) + held_etfs
+    features = calculate_features(prices[tickers]).dropna(subset=["long_momentum", "short_momentum",
+                                                                  "annualized_volatility"])
+    eligible = [t for t in table.index[table["eligible"]] if t in features.index]
+    if not eligible:
+        return pd.DataFrame(), table
+    sectors = {**candidates, **{t: "Multi-sector" for t in held_etfs}}
+    scored = add_standardized_scores(features, settings.Z_SCORE_CAP, pd.Index(eligible))
+    final = add_final_score(scored, sectors, tilts, None, overlays=overlays)
+    final["sector"] = [sectors[t] for t in final.index]
+    order = [t for t in final.index if t in eligible]
+    final["etf_rank"] = pd.Series(range(1, len(order) + 1), index=order, dtype="float").reindex(final.index)
+    return final, table
 
 
 def deep_funnel(scored: pd.DataFrame, table: pd.DataFrame, tilts: dict[str, float], universe: dict[str, str],
@@ -167,7 +200,7 @@ def build_run(prices: pd.DataFrame, run_date: date, now_utc: datetime, close: pd
         if house is not None:
             status.update(house.status)
             politics = PoliticianOverlay(house.trades, settings.W_POLITICIAN).compute(
-                list(dict.fromkeys(list(universe) + held)), run_date)
+                list(dict.fromkeys(list(universe) + held + etf_tickers())), run_date)
             if len(politics):
                 overlays["politician"] = (politics.set_index("ticker")["value"], settings.W_POLITICIAN)
     else:
@@ -175,13 +208,20 @@ def build_run(prices: pd.DataFrame, run_date: date, now_utc: datetime, close: pd
     final = add_final_score(scored, universe, macro.sector_tilts,
                             news.sentiment["sentiment_z"] if news is not None else None, overlays=overlays)
     vetoed = vetoes(catalysts.flags) if catalysts is not None else {}
-    review, basis = _review(final, table, universe, account_dir, prices, close, catalysts, vetoed)
+    etfs, etf_table = pd.DataFrame(), pd.DataFrame(columns=["eligible", "reason"])
+    if etf_tickers():
+        etfs, etf_table = score_etfs(prices, close, volume, held, macro.sector_tilts, overlays)
+        ranked = int(etfs["etf_rank"].notna().sum()) if len(etfs) else 0
+        status["etf_candidates"] = f"{ranked}/{len(etf_table)} ETF candidates ranked"
+    review, basis = _review(final, table, universe, account_dir, prices, close, catalysts, vetoed, etfs, etf_table)
 
     if not uses_original_model():
         selectable = {t: sector for t, sector in universe.items() if table.at[t, "eligible"]}
         incumbents, caps = incumbents_from_review(review) if len(review) else (None, None)
+        held_sectors = dict(zip(review["ticker"], review["sector"])) if len(review) else {}
         portfolio, rejected, failures = build_competition_portfolio(
-            final, macro.cash_target_pct, vetoed, selectable, incumbents=incumbents, weight_caps=caps)
+            final, macro.cash_target_pct, vetoed, selectable, incumbents=incumbents, weight_caps=caps,
+            holding_sectors=held_sectors)
     else:
         portfolio = build_portfolio(scored)
         portfolio["weight_pct"] = (portfolio["target_weight"] * 100).round().astype(int)
@@ -190,7 +230,7 @@ def build_run(prices: pd.DataFrame, run_date: date, now_utc: datetime, close: pd
     return RunEvidence(run_date, now_utc, prices, final, portfolio, rejected, failures, vetoed, macro,
                        news, catalysts, status, universe, excluded, quality, deep, review, basis, account_dir,
                        reference_prices(close if close is not None else prices), {},
-                       scout if scout is not None else pd.DataFrame(), politics)
+                       scout if scout is not None else pd.DataFrame(), politics, etfs)
 
 
 def reference_prices(frame: pd.DataFrame) -> pd.DataFrame:
@@ -212,20 +252,25 @@ def run_scout(scored: pd.DataFrame, table: pd.DataFrame, universe: dict[str, str
 
 
 def _review(final: pd.DataFrame, table: pd.DataFrame, universe: dict[str, str], account_dir: Path,
-            prices: pd.DataFrame, close: pd.DataFrame | None, catalysts, vetoed: dict[str, str]) -> tuple[pd.DataFrame, str]:
+            prices: pd.DataFrame, close: pd.DataFrame | None, catalysts, vetoed: dict[str, str],
+            etfs: pd.DataFrame | None = None, etf_table: pd.DataFrame | None = None) -> tuple[pd.DataFrame, str]:
     """Review every holding. Weights use traded closes where available."""
     account = load_account(account_dir)
     positions = reconcile(account).positions
     if account.holdings is None or positions.empty:
         return pd.DataFrame(), ""
     held = positions["ticker"].tolist()
-    outside = [t for t in held if t not in universe and t in prices]
+    etf_table = etf_table if etf_table is not None else table.iloc[0:0]
+    outside = [t for t in held if t not in universe and t not in etf_table.index and t in prices]
     extra = eligibility_table({t: "Other" for t in outside}, prices, close, None) if outside else table.iloc[0:0]
-    bad = {t: r for t, r in pd.concat([table, extra])["reason"].items() if r and t in held}
+    bad = {t: r for t, r in pd.concat([table, etf_table, extra])["reason"].items() if r and t in held}
+    etf_sectors = dict(zip(etfs.index, etfs["sector"])) if etfs is not None and len(etfs) else {}
     inputs = HoldingsInputs(
         positions=positions, final_scores=final, eligible=set(table.index[table["eligible"]]), universe=universe,
         prices=close if close is not None else prices, cash=account.metadata.cash,
-        flags=catalysts.flags if catalysts is not None else {}, vetoed=vetoed, ineligible_reasons=bad)
+        flags=catalysts.flags if catalysts is not None else {}, vetoed=vetoed, ineligible_reasons=bad,
+        etf_scores=etfs if etfs is not None and len(etfs) else None,
+        etf_sectors={**settings.ETF_CANDIDATES, **etf_sectors})
     return review_holdings(inputs)
 
 
@@ -257,7 +302,7 @@ def main(argv: list[str] | None = None) -> None:
     if settings.UNIVERSE_MODE == "legacy33":
         prices = download_price_data(start="2020-01-01")
     else:
-        market = download_market_data(list(get_universe()) + held_tickers(), now_utc)
+        market = download_market_data(list(get_universe()) + held_tickers() + etf_tickers(), now_utc)
         prices, close, volume = market.prices, market.close, market.volume
     if not uses_original_model():
         # Use completed sessions only, so nothing from an unfinished day enters the signals.
@@ -287,7 +332,6 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     report_path = REPORTS_DIR / f"portfolio_report_{run_date}.md"
-    limits = settings.limits()
 
     total_invested = portfolio["actual_dollars"].sum()
     # Empty when vetoes and caps leave no stock; the rule failure is reported below.
@@ -328,9 +372,7 @@ def main(argv: list[str] | None = None) -> None:
         (
             "Stocks are ranked by a composite of long-term momentum, "
             "short-term momentum, and trailing annualized volatility. "
-            f"Strategy limits (profile {settings.PORTFOLIO_LIMITS}, our own choices, not class rules): "
-            f"{limits['max_position_pct']}% per stock, {limits['max_sector_pct']}% per sector, "
-            f"{limits['min_holdings']}-{limits['max_holdings']} positions, at least {limits['min_cash_pct']}% cash. "
+            f"Strategy limits (our own choices): {settings.limits_text()}. "
             "Share counts use a "
             "hypothetical capital figure, not your account."
         ),
@@ -373,7 +415,7 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Next: paste it into Claude, save the response as {run_dir / 'recommendation_reason.txt'}, then run:")
         print(f"  python -m src.validate_allocation {run_dir / 'recommendation_reason.txt'}")
         print(f"  python -m src.trade_list {run_dir}")
-    pending = _guarded("strategy_form", {}, changed_since_last_form, [])
+    pending = _guarded("strategy_form", {}, changed_since_last_form, []) if settings.CLASS_RULES_ACTIVE else []
     if pending:
         print("\nStrategy changed since last form: file one (python -m src.strategy_form).")
         for change in pending[:8]:

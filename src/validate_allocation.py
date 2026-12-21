@@ -29,12 +29,14 @@ _ROW = re.compile(r"^\s*\|?\s*([A-Za-z][A-Za-z0-9.\-]*)\s*[,|]\s*([^,|]+?)\s*\|?
 
 FORMAT = "Format"
 CLASS_RULES = "Class rules"
+PRODUCT_RULES = "Product rules"
 STRATEGY_LIMITS = "Strategy limits"
 HOLDINGS_ACTIONS = "Holdings actions"
 COMMITTEE_BOUNDS = "Committee bounds"
 GROUP_NOTES = {
     FORMAT: "the response cannot be read as a valid allocation",
     CLASS_RULES: "a failure is a grade risk",
+    PRODUCT_RULES: "banned products are never allowed",
     STRATEGY_LIMITS: "a failure breaks our own limits, not a class rule",
     HOLDINGS_ACTIONS: "the response must act on every current holding",
     COMMITTEE_BOUNDS: "limits on how far the PM may move from the quant portfolio",
@@ -121,7 +123,7 @@ def validate_holdings_actions(text: str, rows: list[tuple[str, str]], review: li
         Check("HOLD is present in the allocation", not hold_gone, ", ".join(hold_gone) or "ok", group),
         Check("TRIM has a lower weight than today", not not_lower, ", ".join(not_lower) or "ok", group),
         Check("Target weights match the allocation", not mismatch, ", ".join(mismatch) or "ok", group),
-        Check("Banned holdings are sold", not must_sell, ", ".join(must_sell) or "ok", CLASS_RULES),
+        Check("Banned holdings are sold", not must_sell, ", ".join(must_sell) or "ok", _rules_group()),
         Check(f"A held stock with ticker {CASH} is sold", not cash_collision, ", ".join(cash_collision) or "ok", group),
     ]
 
@@ -142,9 +144,10 @@ def validate_committee(text: str, rows: list[tuple[str, str]], committee: dict) 
     not_eligible = sorted(t for t in new_names if t not in eligible)
     bad_incumbents = sorted(t for t in stocks if t in holdings and t not in eligible)
     group = COMMITTEE_BOUNDS
-    return [
+    swaps = [] if committee.get("max_swaps") is None else [
         Check(f"At most {committee['max_swaps']} new names vs the quant portfolio",
-              len(new_names) <= committee["max_swaps"], ", ".join(new_names) or "none", group),
+              len(new_names) <= committee["max_swaps"], ", ".join(new_names) or "none", group)]
+    return swaps + [
         Check(f"Cash between {target}% and {high}%", target <= cash <= high, f"{cash:g}%", group),
         Check("Vetoed names excluded", not vetoed, ", ".join(vetoed) or "ok", group),
         Check("Haircuts respected", not over_haircut, ", ".join(over_haircut) or "ok", group),
@@ -162,6 +165,17 @@ def _parse_weight(raw: str) -> float | None:
         return None
 
 
+def _rules_group() -> str:
+    return CLASS_RULES if settings.CLASS_RULES_ACTIVE else PRODUCT_RULES
+
+
+def etf_universe() -> dict[str, str]:
+    """ETF candidates the PM may choose, ticker to sector, when ETF candidates are on."""
+    if settings.USE_ETF_CANDIDATES and settings.ALLOW_ETF_HOLDINGS:
+        return dict(settings.ETF_CANDIDATES)
+    return {}
+
+
 def validate(rows: list[tuple[str, str]], universe: dict[str, str] | None = None,
              kept_holdings: dict[str, str] | None = None) -> list[Check]:
     """Run every rule. All rules are reported even after one fails.
@@ -170,6 +184,7 @@ def validate(rows: list[tuple[str, str]], universe: dict[str, str] | None = None
     that the review did not mark SELL, so keeping them is allowed.
     """
     universe = dict(universe if universe is not None else get_universe())
+    universe.update(etf_universe())
     universe.update(kept_holdings or {})
     limits = settings.limits()
     rules = settings.CLASS_RULES
@@ -189,31 +204,43 @@ def validate(rows: list[tuple[str, str]], universe: dict[str, str] | None = None
     stock_count = sum(1 for s, w in numeric.items() if w > 0 and counts_as_stock(s))
     etfs = sorted(s for s in stocks if is_etf(s))
     unknown = sorted(set(stocks) - set(universe))
-    over = [f"{s} {w:g}%" for s, w in numeric.items() if w > limits["max_position_pct"]]
+    cap = limits["max_position_pct"]
+    over = [] if cap is None else [f"{s} {w:g}%" for s, w in numeric.items() if w > cap]
     equity = sum(numeric.values())
     sectors: dict[str, float] = {}
     for symbol, weight in numeric.items():
         sector = universe.get(symbol)
         if sector:
             sectors[sector] = sectors.get(sector, 0.0) + weight
-    over_sector = [f"{s} {w:g}%" for s, w in sectors.items() if w > limits["max_sector_pct"]]
-    position_label = f"{limits['min_holdings']}-{limits['max_holdings']} positions"
+    over_sector = [f"{s} {w:g}%" for s, w in sectors.items()
+                   if w > limits["max_sector_pct"] and s not in settings.SECTOR_CAP_EXEMPT]
     abstain = " (all-cash abstention is not a valid final allocation)" if not stocks else ""
+    group = _rules_group()
 
-    return [
+    checks = [
         Check("No duplicate symbols", not dupes, ", ".join(dupes) or "ok"),
         Check("Weights are valid and non-negative", not bad and not negative, ", ".join(bad + negative) or "ok"),
         Check("Whole-percentage weights", not fractional, ", ".join(fractional) or "ok"),
         Check("Weights sum to exactly 100", total == 100, f"{total:g}"),
-        Check(f"At least {rules['min_stocks']} stocks (ETFs do not count)", stock_count >= rules["min_stocks"],
-              f"{stock_count} stocks{abstain}", CLASS_RULES),
-        Check("Equities and ETFs only", not banned, "; ".join(banned.values()) or "ok", CLASS_RULES),
-        Check(position_label, limits["min_holdings"] <= len(stocks) <= limits["max_holdings"],
-              f"{len(stocks)} positions{abstain}", STRATEGY_LIMITS),
+    ]
+    if settings.CLASS_RULES_ACTIVE:
+        checks.append(Check(f"At least {rules['min_stocks']} stocks (ETFs do not count)",
+                            stock_count >= rules["min_stocks"], f"{stock_count} stocks{abstain}", group))
+    checks.append(Check("Equities and ETFs only", not banned, "; ".join(banned.values()) or "ok", group))
+    low, high = limits["min_holdings"], limits["max_holdings"]
+    if low is not None or high is not None:
+        label = f"{low}-{high} positions" if low is not None and high is not None else (
+            f"At least {low} positions" if low is not None else f"At most {high} positions")
+        checks.append(Check(label, (low is None or len(stocks) >= low) and (high is None or len(stocks) <= high),
+                            f"{len(stocks)} positions{abstain}", STRATEGY_LIMITS))
+    checks += [
         Check("Tickers are in the universe", not unknown, ", ".join(unknown) or "ok", STRATEGY_LIMITS),
         Check("No ETF positions (ALLOW_ETF_HOLDINGS)", settings.ALLOW_ETF_HOLDINGS or not etfs,
               ", ".join(etfs) or "ok", STRATEGY_LIMITS),
-        Check(f"Each stock at most {limits['max_position_pct']}%", not over, ", ".join(over) or "ok", STRATEGY_LIMITS),
+    ]
+    if cap is not None:
+        checks.append(Check(f"Each stock at most {cap}%", not over, ", ".join(over) or "ok", STRATEGY_LIMITS))
+    checks += [
         Check(f"Each sector at most {limits['max_sector_pct']}%", not over_sector and not unknown,
               ", ".join(over_sector) or ("cannot verify unknown tickers" if unknown else "ok"), STRATEGY_LIMITS),
         Check(f"Equity at most {limits['max_equity_pct']}%", equity <= limits["max_equity_pct"], f"{equity:g}%",
@@ -222,6 +249,7 @@ def validate(rows: list[tuple[str, str]], universe: dict[str, str] | None = None
               cash is not None and cash >= limits["min_cash_pct"], "missing" if cash is None else f"{cash:g}%",
               STRATEGY_LIMITS),
     ]
+    return checks
 
 
 def _load_review(run_dir: Path) -> list[dict]:

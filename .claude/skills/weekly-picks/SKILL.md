@@ -29,10 +29,10 @@ response. Add no investment opinions of your own. Use `.venv/bin/python` for eve
 11. If validation passed, run `.venv/bin/python -m src.trade_list runs/<run_id>`.
 12. Report, using only what the files say:
     - final allocation (or the validator failure)
-    - the trade list, including any compliance buys and any buys moved ahead of sales for the 5-stock floor
-    - month-to-date buy count
+    - the trade list (while class rules are active, also any compliance buys, buys moved ahead of sales for
+      the 5-stock floor, and the month-to-date buy count)
     - realized alpha to date (the Contest Metric section of the latest `reports/` file)
     - memos that were unavailable, and why (`agents/committee.json`)
     - the captain's call and whether the PM accepted it
     - any "strategy changed since last form" reminder from step 1
-    - "Recommendation only. Place trades manually in the class game."
+    - "Recommendation only. Place trades manually."

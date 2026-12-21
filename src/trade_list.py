@@ -35,7 +35,7 @@ from src.market_data.provider import expected_last_completed_session, weekday_ga
 from src.strategy.orders import order_readiness  # noqa: E402
 from src.universe import get_universe  # noqa: E402
 
-DISCLAIMER = "Recommendation only. Place trades manually in the class game."
+DISCLAIMER = "Recommendation only. Place trades manually."
 COMPLIANCE_LABEL = "compliance buy (rebalancing counts toward the 5-buy rule)"
 COLUMNS = ["step", "action", "ticker", "shares", "reference_price", "reference_date", "est_dollars", "commission",
            "current_weight_pct", "target_weight_pct", "stocks_held_after", "cash_after", "note"]
@@ -161,7 +161,9 @@ def _walk(trades: list[dict], inputs: TradeInputs, stocks_now: int) -> tuple[int
 
 
 def add_compliance_buys(trades: list[dict], inputs: TradeInputs, equity: float | None) -> tuple[int, list[str]]:
-    """Add the smallest rule-respecting buys when the month would fall short."""
+    """Add the smallest rule-respecting buys when the month would fall short (class rules only)."""
+    if not settings.CLASS_RULES_ACTIVE:
+        return 0, []
     limits = settings.limits()
     planned = sum(1 for t in trades if t["action"] in ("BUY", "ADD"))
     expected = inputs.runs_remaining * settings.EXPECTED_BUYS_PER_WEEKLY_RUN
@@ -186,7 +188,8 @@ def add_compliance_buys(trades: list[dict], inputs: TradeInputs, equity: float |
             break
         step = settings.MIN_TRADE_PCT
         sector = inputs.sectors.get(ticker, "Other")
-        fits = (weights[ticker] + step <= limits["max_position_pct"]
+        cap = limits["max_position_pct"] if limits["max_position_pct"] is not None else 100
+        fits = (weights[ticker] + step <= cap
                 and sector_totals[sector] + step <= limits["max_sector_pct"]
                 and invested + step <= limits["max_equity_pct"])
         if not fits:
@@ -202,7 +205,7 @@ def add_compliance_buys(trades: list[dict], inputs: TradeInputs, equity: float |
             trade["est_dollars"] = round(trade["shares"] * price, 2)
             # A whole share can exceed one point; the limits must still hold after rounding.
             actual = trade["est_dollars"] / equity * 100
-            if weights[ticker] + actual > limits["max_position_pct"] or invested + actual > limits["max_equity_pct"]:
+            if weights[ticker] + actual > cap or invested + actual > limits["max_equity_pct"]:
                 continue
             step = actual
         trades.append(trade)
@@ -218,7 +221,7 @@ def add_compliance_buys(trades: list[dict], inputs: TradeInputs, equity: float |
 
 def build_trade_list(inputs: TradeInputs) -> TradeList:
     """Build the ordered list. Share sizes appear only when cash was supplied."""
-    minimum = settings.CLASS_RULES["min_stocks"]
+    minimum = settings.CLASS_RULES["min_stocks"] if settings.CLASS_RULES_ACTIVE else 0
     equity = None
     if inputs.cash is not None:
         held_value = sum(s * inputs.prices.get(t, 0.0) for t, s in inputs.shares.items())
@@ -242,7 +245,7 @@ def build_trade_list(inputs: TradeInputs) -> TradeList:
     buys = sum(1 for t in ordered if t["action"] in ("BUY", "ADD"))
     projected = inputs.executed_buys_lower_bound + buys
     expected = inputs.runs_remaining * settings.EXPECTED_BUYS_PER_WEEKLY_RUN
-    required = settings.CLASS_RULES["min_buy_orders_per_month"]
+    required = settings.CLASS_RULES["min_buy_orders_per_month"] if settings.CLASS_RULES_ACTIVE else 0
     return TradeList(ordered, notes, buys, projected, low, max(0, required - projected - expected))
 
 
@@ -279,7 +282,9 @@ def _load_inputs(run_dir: Path, account_dir: Path, now_utc: datetime) -> tuple[T
         shares=dict(zip(recon.positions["ticker"], recon.positions["shares"])), targets=targets,
         current_weights=dict(zip(review["ticker"], review["current_weight_pct"])),
         ranks={r.ticker: r.rank for r in review.itertuples() if pd.notna(r.rank)},
-        actions=dict(zip(review["ticker"], review["action"])), sectors=universe, prices=price_map,
+        actions=dict(zip(review["ticker"], review["action"])),
+        sectors={**settings.ETF_CANDIDATES, **universe, **dict(zip(review["ticker"], review.get("sector", [])))},
+        prices=price_map,
         price_dates=date_map, cash=None if blockers else recon.current_cash,
         commission=meta.commission_per_trade or 0.0, fractional=bool(meta.fractional_shares_allowed),
         executed_buys_lower_bound=monthly.count_lower_bound or 0, executed_known=monthly.status != "unknown",
@@ -310,6 +315,12 @@ def render_summary(result: TradeList, inputs: TradeInputs, blockers: list, conte
                          f"{t['current_weight_pct']:.1f}% | {t['target_weight_pct']:.0f}% | {t['stocks_held_after']} | {t['note']} |")
         if not context["commission_known"]:
             lines += ["", "Commission is unknown, so $0 is assumed. Set `commission_per_trade` if the game charges one."]
+    if not settings.CLASS_RULES_ACTIVE:
+        lines += ["", f"- Stocks held: at least {result.min_stocks_held} at every step (ETFs not counted).",
+                  "- Suggested trades count only after you place them and record the fills."]
+        if result.notes:
+            lines += ["", "## Notes", ""] + [f"- {n}" for n in result.notes]
+        return "\n".join(lines) + "\n"
     executed = f"{monthly.count_lower_bound}" if inputs.executed_known else "unknown (0 assumed for planning)"
     lines += ["", "## Class rule status", "",
               f"- Stocks held: never below {result.min_stocks_held} during this list (minimum {settings.CLASS_RULES['min_stocks']}; ETFs do not count).",

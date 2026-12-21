@@ -27,13 +27,16 @@ def alpha_v1(monkeypatch):
 
 
 # --- profiles --------------------------------------------------------------------
-def test_default_profile_in_config_is_alpha_v1():
+def test_default_profile_in_config_is_personal_v1():
     import importlib.util
     spec = importlib.util.spec_from_file_location("fresh_settings", "config/settings.py")
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
-    assert fresh.PORTFOLIO_LIMITS == "alpha_v1"
-    assert fresh.limits()["max_position_pct"] == 12
+    assert fresh.PORTFOLIO_LIMITS == "personal_v1"
+    assert fresh.limits()["max_position_pct"] is None and fresh.limits()["max_holdings"] is None
+    assert fresh.limits()["max_sector_pct"] == 35 and fresh.limits()["min_cash_pct"] == 5
+    assert fresh.CLASS_RULES_ACTIVE is False and fresh.ALLOW_ETF_HOLDINGS is True
+    assert fresh.PORTFOLIO_LIMIT_PROFILES["alpha_v1"]["max_position_pct"] == 12
 
 
 def test_each_profile_has_its_own_cash_table(monkeypatch):
@@ -57,8 +60,9 @@ def test_portfolio_respects_every_profile(monkeypatch, profile, seed, cash):
     portfolio, _, failures = build_competition_portfolio(final, cash)
     weights = portfolio["weight_pct"]
     assert not failures
-    assert limits["min_holdings"] <= len(portfolio) <= limits["max_holdings"]
-    assert (weights == weights.astype(int)).all() and weights.max() <= limits["max_position_pct"]
+    # None in a profile means no limit.
+    assert (limits["min_holdings"] or 0) <= len(portfolio) <= (limits["max_holdings"] or 10**6)
+    assert (weights == weights.astype(int)).all() and weights.max() <= (limits["max_position_pct"] or 100)
     assert 100 - weights.sum() >= limits["min_cash_pct"]
     assert portfolio.groupby("sector")["weight_pct"].sum().max() <= limits["max_sector_pct"]
 

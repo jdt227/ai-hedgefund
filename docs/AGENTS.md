@@ -1,6 +1,6 @@
 # Agent committee
 
-An optional layer on top of the weekly pipeline. **Python does the data and the math and enforces every rule.** Agents only reason over packets Python wrote, and only write their own memo files. The validator is the final gate. The system is recommend-only: you place every trade by hand in the class game.
+An optional layer on top of the weekly pipeline. **Python does the data and the math and enforces every rule.** Agents only reason over packets Python wrote, and only write their own memo files. The validator is the final gate. The system is recommend-only: you place every trade by hand.
 
 ## Objective given to every agent
 
@@ -31,7 +31,7 @@ python -m src.trade_list runs/<id>
 | 3 | NBA Scout | `nba-scout.md` | sonnet | scout rubric, firm packets | Advice only. Bench or Cut holdings are flagged as sell considerations. |
 | 4 | Politician Tracker | `politician-tracker.md` | sonnet | politician packet | Advice only. Never infers intent or alleges wrongdoing. |
 | 5 | Risk Manager | `risk-manager.md` | opus | all packets, memos 1-4 | **Vetoes** (holding becomes SELL; candidate can't be bought) and **haircuts** (holding becomes TRIM), each with evidence. Python applies them. |
-| 6 | LeBron | `lebron.md` | sonnet | all packets, memos 1-5 | One captain's call: a swap, a reweight of up to 2 points, a keep that overrules a rank-based SELL (never a veto, ban, ETF, or failed eligibility), or none. The PM must accept it or explain why not. |
+| 6 | LeBron | `lebron.md` | sonnet | all packets, memos 1-5 | One captain's call: a swap, a reweight of up to 2 points, a keep that overrules a rank-based SELL (never a veto, ban, or failed eligibility), or none. The PM must accept it or explain why not. |
 | 7 | Portfolio Manager | `portfolio-manager.md` | opus | `weight_prompt.txt` only | The final allocation, within the committee bounds. |
 | 8 | Validator | Python | — | PM response, `agents/committee.json`, holdings review | Pass or fail. |
 
@@ -41,12 +41,12 @@ To change a model, edit the `model:` line in the agent file. That is a strategy 
 
 ## Committee bounds (enforced by the validator)
 
-- At most `AGENT_MAX_SWAPS` (3) new names versus the holdings-aware quant portfolio. LeBron's call counts toward this.
+- New names versus the holdings-aware quant portfolio: no limit while `AGENT_MAX_SWAPS` is None (the default since the class ended), so the PM chooses names and weights from the ranked stock and ETF candidates. Set a number to cap it; LeBron's call then counts toward it.
 - Cash between the regime target and the target plus `AGENT_MAX_EXTRA_CASH_PCT` (10), within the active limit profile.
 - Vetoed names are excluded, and haircut holdings stay at or below their caps.
 - New names come from `eligible_candidates.csv`. Holdings stay only if eligible and not vetoed.
 - A "Committee response" section is required.
-- All class rules, strategy limits, and holdings actions still apply.
+- Product rules, strategy limits, and holdings actions still apply (class rules too, while `CLASS_RULES_ACTIVE` is True).
 
 ## Memo schemas (`src/agents/schemas.py`)
 

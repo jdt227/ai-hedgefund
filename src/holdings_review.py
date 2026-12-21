@@ -2,9 +2,12 @@
 
 Rules, in order:
   SELL: banned product; ETF while ALLOW_ETF_HOLDINGS is False; hard-veto flag;
-        Risk Manager veto; failed eligibility; rank worse than SELL_RANK_THRESHOLD.
-  TRIM: over the position limit; sector over its limit (lowest-ranked holdings in
-        that sector first); Risk Manager haircut.
+        Risk Manager veto; failed eligibility; rank worse than SELL_RANK_THRESHOLD
+        (ETFs: ETF rank worse than ETF_SELL_RANK_THRESHOLD).
+  TRIM: over the position limit, when the profile has one; sector over its limit
+        (lowest-ranked holdings in that sector first); Risk Manager haircut.
+
+ETFs are ranked only against the ETF candidates, never against stocks.
   HOLD: everything else. "HOLD (watch)" when rank is between the buy cutoff and the
         sell line, or earnings fall inside the window.
 
@@ -42,6 +45,8 @@ class HoldingsInputs:
     risk_haircuts: dict[str, str] = field(default_factory=dict)
     quote_types: dict[str, str] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
+    etf_scores: pd.DataFrame | None = None   # index ticker: final_score, etf_rank (NaN when not ranked)
+    etf_sectors: dict[str, str] = field(default_factory=dict)
 
 
 def rank_stocks(final_scores: pd.DataFrame, eligible: set[str]) -> dict[str, int]:
@@ -76,6 +81,24 @@ def current_weights(inputs: HoldingsInputs) -> tuple[dict[str, float], str]:
     return weights, basis
 
 
+def _etf_rank(ticker: str, inputs: HoldingsInputs) -> tuple[int | None, int]:
+    """ETF rank (or where an unlisted held ETF would sit) and the number of ranked ETFs."""
+    scores = inputs.etf_scores
+    if scores is None or not len(scores):
+        return None, 0
+    ranked = scores[scores["etf_rank"].notna()]
+    if ticker not in scores.index:
+        return None, len(ranked)
+    if pd.notna(scores.at[ticker, "etf_rank"]):
+        return int(scores.at[ticker, "etf_rank"]), len(ranked)
+    better = int((ranked["final_score"] > scores.at[ticker, "final_score"]).sum())
+    return better + 1, len(ranked)
+
+
+def _uses_etf_rules(ticker: str, inputs: HoldingsInputs) -> bool:
+    return settings.ALLOW_ETF_HOLDINGS and is_etf(ticker, inputs.quote_types.get(ticker))
+
+
 def _sell_reason(ticker: str, rank: int | None, inputs: HoldingsInputs) -> str | None:
     if ticker.upper() == settings.ALLOCATION_CASH_SYMBOL:
         return (f"ticker {ticker} is the same as the allocation's {settings.ALLOCATION_CASH_SYMBOL} "
@@ -91,6 +114,11 @@ def _sell_reason(ticker: str, rank: int | None, inputs: HoldingsInputs) -> str |
         return f"Risk Manager veto: {inputs.risk_vetoes[ticker]}"
     if ticker in inputs.ineligible_reasons:
         return f"failed eligibility: {inputs.ineligible_reasons[ticker]}"
+    if _uses_etf_rules(ticker, inputs):
+        # An unscored ETF (ETF scoring off, or no price history) is left for the PM to judge.
+        if rank is not None and rank > settings.ETF_SELL_RANK_THRESHOLD:
+            return f"ETF rank {rank} is worse than the ETF sell line of {settings.ETF_SELL_RANK_THRESHOLD}"
+        return None
     if rank is None:
         return "no usable score"
     if rank > settings.SELL_RANK_THRESHOLD:
@@ -114,6 +142,8 @@ def _apply_sector_limit(rows: dict[str, dict], limit: int) -> None:
         return row["current_weight_pct"] if target is None else target
 
     for sector in {row["sector"] for row in rows.values()}:
+        if sector in settings.SECTOR_CAP_EXEMPT:
+            continue
         members = [t for t, row in rows.items() if row["sector"] == sector and row["action"] != "SELL"]
         excess = sum(effective(rows[t]) for t in members) - limit
         worst_first = sorted(members, key=lambda t: rows[t]["rank"] or 10**9, reverse=True)
@@ -138,21 +168,32 @@ def review_holdings(inputs: HoldingsInputs) -> tuple[pd.DataFrame, str]:
     rows: dict[str, dict] = {}
     for position in inputs.positions.itertuples():
         ticker = position.ticker
-        rank = ranks.get(ticker)
-        if rank is None and ticker not in inputs.ineligible_reasons:
-            rank = would_be_rank(ticker, inputs.final_scores, ranks)
+        etf = _uses_etf_rules(ticker, inputs)
+        sector = inputs.universe.get(ticker, "Other")
+        score = inputs.final_scores.at[ticker, "final_score"] if ticker in inputs.final_scores.index else float("nan")
+        if etf:
+            rank, ranked = _etf_rank(ticker, inputs)
+            sector = inputs.etf_sectors.get(ticker, "Multi-sector")
+            if rank is not None:
+                score = inputs.etf_scores.at[ticker, "final_score"]
+        else:
+            rank = ranks.get(ticker)
+            if rank is None and ticker not in inputs.ineligible_reasons:
+                rank = would_be_rank(ticker, inputs.final_scores, ranks)
         flags = inputs.flags.get(ticker, [])
         sell = _sell_reason(ticker, rank, inputs)
-        score = inputs.final_scores.at[ticker, "final_score"] if ticker in inputs.final_scores.index else float("nan")
+        reasons = [sell] if sell else []
+        if etf and not sell:
+            reasons.append(f"ETF rank {rank} of {ranked} ETFs" if rank is not None else "ETF not scored this run")
         rows[ticker] = {
-            "ticker": ticker, "sector": inputs.universe.get(ticker, "Other"), "rank": rank, "final_score": score,
+            "ticker": ticker, "sector": sector, "rank": rank, "final_score": score,
             "flags": "; ".join(f["flag"] for f in flags), "current_weight_pct": weights.get(ticker, 0.0),
             "action": "SELL" if sell else "HOLD", "target_weight_pct": 0 if sell else None,
-            "reasons": [sell] if sell else [],
+            "reasons": reasons, "_etf": etf,
         }
 
     # Without cash, invested-only weights overstate concentration, so limits are not applied.
-    if inputs.cash is not None:
+    if inputs.cash is not None and limits["max_position_pct"] is not None:
         _apply_position_limit(rows, limits["max_position_pct"])
     for ticker, reason in inputs.risk_haircuts.items():
         if ticker in rows and rows[ticker]["action"] != "SELL":
@@ -167,6 +208,8 @@ def review_holdings(inputs: HoldingsInputs) -> tuple[pd.DataFrame, str]:
     for row in rows.values():
         _label(row, inputs.flags.get(row["ticker"], []))
         row["reasons"] = "; ".join(row["reasons"]) or "within limits and above the sell line"
+        if row["reasons"].startswith("ETF rank") and row["action_label"] == "HOLD":
+            row["reasons"] += "; within limits and above the ETF sell line"
     frame = pd.DataFrame(rows.values(), columns=COLUMNS)
     return frame, basis
 
@@ -177,7 +220,10 @@ def _label(row: dict, flags: list[dict]) -> None:
         return
     watch = []
     rank = row["rank"]
-    if rank is not None and rank > settings.BUY_RANK_CUTOFF:
+    if row.get("_etf"):
+        if rank is not None and rank > settings.ETF_BUY_RANK_CUTOFF:
+            watch.append(f"ETF rank {rank} is outside the ETF buy cutoff of {settings.ETF_BUY_RANK_CUTOFF}")
+    elif rank is not None and rank > settings.BUY_RANK_CUTOFF:
         watch.append(f"rank {rank} is outside the buy cutoff of {settings.BUY_RANK_CUTOFF}")
     if any(flag["flag"] == "earnings_imminent" for flag in flags):
         watch.append("earnings inside the window")

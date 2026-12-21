@@ -42,7 +42,7 @@ The validator prints pass/fail tables and writes `final_allocation.csv` only if 
 python -m src.trade_list runs/<run_id>
 ```
 
-It writes `trade_list.csv` and `trade_list_summary.md`. This is a recommendation only: place trades manually in the class game, then record each fill in `private/account/trades.csv`.
+It writes `trade_list.csv` and `trade_list_summary.md`. This is a recommendation only: place trades manually, then record each fill in `private/account/trades.csv`.
 
 `python -m src.run_pipeline --placeholder` writes the old labeled placeholder files. `streamlit run app/dashboard.py` shows the Portfolio, Macro, and News tabs.
 
@@ -50,27 +50,37 @@ It writes `trade_list.csv` and `trade_list_summary.md`. This is a recommendation
 
 > Objective: maximize expected FF3 alpha. Returns explained by market, size (SMB), or value (HML) exposure earn no credit. Momentum and low-volatility returns are not FF3 factors, so they can show up as alpha. Cash and SPY have roughly zero alpha and scale the portfolio's alpha down, so hold extra cash only with a stated, evidence-based reason.
 
-### Class rules (from the assignment)
+### Rules now (personal project, from 2026-12-21)
 
-A failure here is a grade risk:
+The FIN 331 class has ended. `CLASS_RULES_ACTIVE = False` turns off the class-only rules (the 5-stock minimum, 5 buys a month, and strategy-change forms). What still applies:
 
-1. Hold at least 5 stocks at all times. ETFs do not count toward this minimum, as a conservative default until the professor confirms.
+1. **Product rules (always):** stocks and ETFs only. No crypto, options, or leveraged or inverse products (`BANNED_TICKERS` plus name and symbol checks).
+2. **Strategy limits (`personal_v1`, the default):** at most 35% per sector and at least 5% cash. There is no limit on how many positions you hold or on the weight of any one position.
+3. **Who decides:** Python ranks stocks and ETFs. The agents (or whoever answers the weight prompt) decide which candidates are worth buying and how much to put in each. The quant portfolio is an equal-weight reference of `baseline_holdings` (10) names, not a target.
+
+| Profile | Positions | Per position | Per sector | Min cash | Max equity |
+|---|---:|---:|---:|---:|---:|
+| `personal_v1` (default) | any | no limit | 35% | 5% | 95% |
+| `alpha_v1` (class, Nov 2026) | 5-10 | 12% | 35% | 5% | 95% |
+| `legacy` | 8-10 | 8% | 25% | 20% | 80% |
+
+Sector ETFs (XLK, XLF, ...) count toward their sector's limit. Broad and factor ETFs (SPY, QQQ, IWM, MTUM, USMV, SPLV, QUAL, VLUE) are "Multi-sector" and have no sector limit. Whole-percentage weights summing to 100 with CASH is a format rule for every profile. The validator reports Format, Product rules, and Strategy limits as separate groups.
+
+**ETF candidates.** `ETF_CANDIDATES` lists 19 ETFs. They get the same momentum and volatility scores as stocks but are ranked only against each other, so stock ranks and the stock sell line do not move. The top `ETF_PROMPT_CANDIDATES` (5) and any held ETF go into the prompt. Held ETFs use the ETF lines: buy cutoff `ETF_BUY_RANK_CUTOFF` (5), sell line `ETF_SELL_RANK_THRESHOLD` (10). Set `USE_ETF_CANDIDATES = False` to stop scoring them.
+
+To go back to the class setup, set `CLASS_RULES_ACTIVE = True`, `PORTFOLIO_LIMITS = "alpha_v1"`, `ALLOW_ETF_HOLDINGS = False`, `USE_ETF_CANDIDATES = False`, and `AGENT_MAX_SWAPS = 3`.
+
+<details>
+<summary>Class rules (FIN 331 assignment, through December 2026)</summary>
+
+1. Hold at least 5 stocks at all times. ETFs did not count toward this minimum.
 2. Make at least 5 buy trades per calendar month (America/New_York). Rebalancing buys count.
 3. Equities and ETFs only. No crypto, options, or leveraged or inverse products.
 4. Trades happen in the class game.
 5. Trading must be guided by code, and every strategy change requires a submitted form.
 6. The grade is Fama-French 3-factor alpha, ranked against the class.
 
-### Strategy limits (our own choices)
-
-These are not class rules. `PORTFOLIO_LIMITS` in `config/settings.py` selects a profile:
-
-| Profile | Positions | Per stock | Per sector | Min cash | Max equity |
-|---|---:|---:|---:|---:|---:|
-| `alpha_v1` (default) | 5-10 | 12% | 35% | 5% | 95% |
-| `legacy` | 8-10 | 8% | 25% | 20% | 80% |
-
-Whole-percentage weights summing to 100 with CASH is a format rule for every profile. `ALLOW_ETF_HOLDINGS = False` is also our choice: an index ETF adds roughly zero alpha. The validator reports Format, Class rules, and Strategy limits as separate groups.
+</details>
 
 ### Contest metric and account values
 
@@ -115,13 +125,13 @@ Measured on 2026-11-03: price download about 20 seconds; about 112 Finnhub and 5
 
 Each run suggests an action for every holding, as a percent of the account when cash is known:
 
-- **SELL:** banned product; ETF while `ALLOW_ETF_HOLDINGS` is False; a hard veto; failed eligibility; or rank worse than `SELL_RANK_THRESHOLD` (75).
-- **TRIM:** over the position limit, or its sector is over the limit (lowest-ranked first). Without known cash these limits are not applied, because invested-only weights overstate concentration.
+- **SELL:** banned product; ETF while `ALLOW_ETF_HOLDINGS` is False; a hard veto; failed eligibility; or rank worse than `SELL_RANK_THRESHOLD` (75). ETFs use their ETF rank and `ETF_SELL_RANK_THRESHOLD` (10).
+- **TRIM:** over the position limit (only on profiles that have one), or its sector is over the limit (lowest-ranked first; Multi-sector funds are exempt). Without known cash these limits are not applied, because invested-only weights overstate concentration.
 - **HOLD:** everything else. "HOLD (watch)" means the rank is outside the buy cutoff, or earnings are inside the window.
 
 New buys need rank `BUY_RANK_CUTOFF` (15) or better, and changes under `MIN_TRADE_PCT` (1 point) are ignored. The model portfolio keeps holdings first, then fills open slots with equal whole-percent weights.
 
-The trade list orders SELLs, TRIMs, then BUYs/ADDs, and moves buys ahead of sales if a sale would leave fewer than 5 stocks. If the month would fall short of 5 buy orders, it proposes the smallest "compliance buys" in the highest-ranked HOLD positions with room under every limit. It never breaks a limit to reach the count. Share quantities need official cash, game name, and completeness; otherwise it shows weight changes only and names the missing fields.
+The trade list orders SELLs, TRIMs, then BUYs/ADDs. While `CLASS_RULES_ACTIVE` is True, it also moves buys ahead of sales if a sale would leave fewer than 5 stocks, and if the month would fall short of 5 buy orders, it proposes the smallest "compliance buys" in the highest-ranked HOLD positions with room under every limit. It never breaks a limit to reach the count. Share quantities need official cash, game name, and completeness; otherwise it shows weight changes only and names the missing fields.
 
 ### Overlays
 
@@ -147,7 +157,7 @@ With no keys, the run still completes: minimum cash, zero tilts, no sentiment, n
 
 ### How each signal works
 
-- **Regime (`src/macro.py`):** growth, inflation, financial conditions, and market trend each score -1, 0, or +1 by written rules. A sum of +2 or more is `risk_on` (20% cash on `legacy`, 5% on `alpha_v1`), -2 or less is `risk_off` (35% on `legacy`, 15% on `alpha_v1`), and anything else is `neutral` (25% on `legacy`, 5% on `alpha_v1`). It needs FRED data.
+- **Regime (`src/macro.py`):** growth, inflation, financial conditions, and market trend each score -1, 0, or +1 by written rules. A sum of +2 or more is `risk_on` (20% cash on `legacy`, 5% on `alpha_v1` and `personal_v1`), -2 or less is `risk_off` (35% on `legacy`, 15% on `alpha_v1` and `personal_v1`), and anything else is `neutral` (25% on `legacy`, 5% on `alpha_v1` and `personal_v1`). It needs FRED data.
 - **Sector tilt:** the regime's defensive or cyclical table value plus sector ETF 3-month relative strength, clipped to +/-0.3.
 - **Sentiment (`src/news.py`):** recency-weighted VADER headline scores, shrunk toward 0 when a stock has few articles, and blended with Alpha Vantage if that endpoint is available. A stock with no news scores 0.
 - **Catalysts (`src/catalysts.py`):** earnings dates, 8-K items in plain English, and analyst trend changes produce flags with reasons. Only `negative_catalyst` is a hard veto by default.
@@ -161,7 +171,9 @@ Headlines reach the prompt inside delimiters with a random per-run token, and th
 
 - `USE_MACRO_REGIME`, `USE_NEWS_SENTIMENT`, `USE_CATALYST_FLAGS`: turn signals on or off
 - `W_SECTOR_TILT`, `W_SENTIMENT`: signal weights
-- `PORTFOLIO_LIMITS`, `PORTFOLIO_LIMIT_PROFILES`, `ALLOW_ETF_HOLDINGS`: strategy limits
+- `CLASS_RULES_ACTIVE`, `PRODUCT_RULES`: which rule set applies
+- `PORTFOLIO_LIMITS`, `PORTFOLIO_LIMIT_PROFILES`, `SECTOR_CAP_EXEMPT`, `ALLOW_ETF_HOLDINGS`: strategy limits
+- `USE_ETF_CANDIDATES`, `ETF_CANDIDATES`, `ETF_PROMPT_CANDIDATES`, `ETF_BUY_RANK_CUTOFF`, `ETF_SELL_RANK_THRESHOLD`: ETF candidates
 - `REGIME_THRESHOLDS`, `REGIME_CASH_TARGET_PCT`, `REGIME_SECTOR_TILT`: regime rules
 - `HARD_VETO_FLAGS`: which flags remove a stock
 - `NEWS_LOOKBACK_DAYS`, `EARNINGS_WINDOW_DAYS`, `SEC_LOOKBACK_DAYS`: lookback windows

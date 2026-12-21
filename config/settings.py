@@ -88,13 +88,18 @@ CONTEST_MIN_OBS = {"daily": 60, "logged intervals": 8}
 CONTEST_LOW_CONFIDENCE_OBS = {"daily": 126, "logged intervals": 26}
 
 # Agent committee bounds (enforced by the validator when agents/committee.json exists).
-AGENT_MAX_SWAPS = 3                # new names vs the holdings-aware quant portfolio; LeBron's call counts
+# None means no limit: the PM picks any names from the ranked stock and ETF candidates.
+AGENT_MAX_SWAPS = None             # else: new names vs the holdings-aware quant portfolio; LeBron's call counts
 AGENT_MAX_EXTRA_CASH_PCT = 10      # cash may exceed the regime target by at most this much
 AGENT_EQUITY_BATCH_SIZE = 5        # tickers per Equity Research Analyst subagent
 AGENT_PM_MAX_RETRIES = 2
 AGENT_MAX_REWEIGHT_PCT = 2         # LeBron's reweight call
 
-# Class rules come from the assignment. A failure is a grade risk.
+# Class rules came from the FIN 331 assignment, which ended in December 2026. With
+# CLASS_RULES_ACTIVE False, the 5-stock minimum, the monthly buy minimum, and
+# strategy-change forms no longer apply. PRODUCT_RULES always apply.
+CLASS_RULES_ACTIVE = False
+PRODUCT_RULES = "Stocks and ETFs only. No crypto, options, or leveraged or inverse products."
 CLASS_RULES = {
     "min_stocks": 5,                    # held at all times; ETFs do not count
     "min_buy_orders_per_month": 5,      # rebalancing buys count
@@ -113,8 +118,15 @@ PORTFOLIO_LIMIT_PROFILES = {
                "max_sector_pct": 25, "min_cash_pct": 20, "max_equity_pct": 80},
     "alpha_v1": {"min_holdings": 5, "max_holdings": 10, "max_position_pct": 12,
                  "max_sector_pct": 35, "min_cash_pct": 5, "max_equity_pct": 95},
+    # None means no limit. The agents (or whoever answers the prompt) choose how many names
+    # and how much in each. baseline_holdings only sizes the equal-weight reference portfolio.
+    "personal_v1": {"min_holdings": None, "max_holdings": None, "max_position_pct": None,
+                    "max_sector_pct": 35, "min_cash_pct": 5, "max_equity_pct": 95,
+                    "baseline_holdings": 10},
 }
-PORTFOLIO_LIMITS = "alpha_v1"
+PORTFOLIO_LIMITS = "personal_v1"
+# Funds that span sectors (broad and factor ETFs) are not held to the sector limit.
+SECTOR_CAP_EXEMPT = {"Multi-sector"}
 
 OBJECTIVE_STATEMENT = (
     "Objective: maximize expected FF3 alpha. Returns explained by market, size (SMB), or value "
@@ -122,10 +134,14 @@ OBJECTIVE_STATEMENT = (
     "they can show up as alpha. Cash and SPY have roughly zero alpha and scale the portfolio's "
     "alpha down, so hold extra cash only with a stated, evidence-based reason."
 )
+ETF_OBJECTIVE_NOTE = (
+    "Broad index ETFs (SPY, QQQ, IWM) have roughly zero FF3 alpha. Sector and factor ETFs can show "
+    "alpha only through exposures FF3 does not price, such as momentum or low volatility."
+)
 
-# ETFs are allowed by the class. Our strategy picks stocks because an index ETF
-# adds roughly zero alpha. This is a config choice, not a rule.
-ALLOW_ETF_HOLDINGS = False
+# ETFs may be held and are scored as candidates (ETF_CANDIDATES below). With False,
+# held ETFs are marked SELL because an index ETF adds roughly zero alpha.
+ALLOW_ETF_HOLDINGS = True
 
 # The Symbol,Weight block uses this row for the cash balance. A real stock with the same
 # ticker (Pathward Financial trades as CASH) cannot be told apart from it there, so the
@@ -236,6 +252,26 @@ SECTOR_ETFS = {
     "Real Estate": "XLRE",
 }
 
+# ETF candidates: scored with the same signals as stocks but ranked only against each
+# other, so stock ranks and the stock sell line do not change. Sector ETFs count toward
+# their sector's limit; broad and factor ETFs are "Multi-sector".
+USE_ETF_CANDIDATES = True
+ETF_CANDIDATES = {
+    **{etf: sector for sector, etf in SECTOR_ETFS.items()},
+    "MTUM": "Multi-sector",   # momentum factor
+    "USMV": "Multi-sector",   # minimum volatility
+    "SPLV": "Multi-sector",   # low volatility
+    "QUAL": "Multi-sector",   # quality
+    "VLUE": "Multi-sector",   # value
+    "SPY": "Multi-sector",
+    "QQQ": "Multi-sector",
+    "IWM": "Multi-sector",
+}
+ETF_TICKERS = ETF_TICKERS | set(ETF_CANDIDATES)
+ETF_PROMPT_CANDIDATES = 5     # top ETFs shown to the agents, plus any held ETF
+ETF_BUY_RANK_CUTOFF = 5
+ETF_SELL_RANK_THRESHOLD = 10  # about the top half of the ETF list
+
 # Weight prompt.
 PROMPT_TOP_CANDIDATES = 15
 PROMPT_SECTOR_EXTRAS = 1      # per sector missing from the top list, drawn from the news funnel
@@ -252,8 +288,20 @@ PROMPT_MAX_TEXT_CHARS = 300
 
 
 def limits() -> dict:
-    """Strategy limits for the active profile."""
+    """Strategy limits for the active profile. A value of None means no limit."""
     return PORTFOLIO_LIMIT_PROFILES[PORTFOLIO_LIMITS]
+
+
+def limits_text() -> str:
+    """One line describing the active limits, for reports."""
+    lim = limits()
+    position = "no per-position limit" if lim["max_position_pct"] is None else f"{lim['max_position_pct']}% per position"
+    if lim["min_holdings"] is None and lim["max_holdings"] is None:
+        count = "any number of positions"
+    else:
+        count = f"{lim['min_holdings']}-{lim['max_holdings']} positions"
+    return (f"{position}, {lim['max_sector_pct']}% per sector, {count}, at least {lim['min_cash_pct']}% cash "
+            f"(profile {PORTFOLIO_LIMITS})")
 
 
 def regime_cash_table() -> dict[str, int]:

@@ -129,3 +129,17 @@ This entry covers `src.run_pipeline` and `/weekly-picks`. **File a strategy-chan
 - **What:** the prompt's candidate list adds the best-scoring non-vetoed stock from each sector missing from the top 15 (`PROMPT_SECTOR_EXTRAS` = 1), drawn only from the top-50 news funnel so each has a full firm report. Set it to 0 to turn this off. Selection rules, limits, and committee bounds are unchanged.
 - **Why:** on 2026-11-25 every non-vetoed candidate sat in Health Care or Energy (both capped at 35%), BBY, or haircut CRWD, so equity could reach only 83% and every PM attempt failed the 15% cash ceiling.
 - **Evidence:** none on returns. It widens the PM's choices; it does not change scores.
+
+## Personal rules after the class — 2026-12-21
+
+This entry covers `src.run_pipeline`, `src.trade_list`, the validator, and `/weekly-picks`. The class has ended, so no form is needed.
+
+- **What:**
+  - `CLASS_RULES_ACTIVE = False`: no 5-stock minimum, no 5-buys-a-month rule or compliance buys, no strategy-change forms. Banned products stay blocked.
+  - New default profile `personal_v1`: no limit on the number of positions or on any one position's weight; 35% per sector and at least 5% cash stay. The quant portfolio is now an equal-weight reference of 10 names.
+  - ETFs may be held (`ALLOW_ETF_HOLDINGS = True`), and 19 ETFs (11 sector ETFs, 5 factor ETFs, SPY, QQQ, IWM) are scored and ranked against each other. The top 5 and any held ETF go into the prompt. Sector ETFs count toward their sector; broad and factor ETFs are exempt from the sector limit.
+  - `AGENT_MAX_SWAPS = None`: the PM may pick any ranked candidates and size them; the cash band (regime target to +10 points), vetoes, and haircuts still bind.
+  - The prompt states the product rules and the new limits; the class-era text is unchanged when `CLASS_RULES_ACTIVE` is True.
+- **Why:** the goal is still FF3 alpha, but the class constraints no longer apply. Sizing is left to the agents' judgment, as requested.
+- **Evidence:** none. Removing the position cap allows much larger single-name or single-fund bets, so drawdown risk rises. ETF thresholds (buy 5, sell 10 of 19) are judgment calls.
+

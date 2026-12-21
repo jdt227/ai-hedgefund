@@ -98,19 +98,37 @@ def whole_percent_weights(equity_pct: int, holdings: int) -> list[int]:
 
 
 def holdings_needed(equity_pct: int) -> int:
-    """Smallest allowed holdings count that fits the equity under the position cap."""
+    """Smallest allowed holdings count that fits the equity under the position cap.
+
+    With no position cap, the reference portfolio holds ``baseline_holdings`` names.
+    """
     limits = settings.limits()
+    if limits["max_position_pct"] is None:
+        return limits.get("baseline_holdings") or limits["max_holdings"] or 10
     for count in range(limits["min_holdings"], limits["max_holdings"] + 1):
         if count * limits["max_position_pct"] >= equity_pct:
             return count
     return limits["max_holdings"]
 
 
+def _max_invested(equity_pct: int, count: int) -> int:
+    """Equity that ``count`` names can hold under the position cap (all of it with no cap)."""
+    cap = settings.limits()["max_position_pct"]
+    return equity_pct if cap is None else min(equity_pct, count * cap)
+
+
+def _sector_room(sector: str, used: int) -> float:
+    """Points left under the sector limit. Multi-sector funds have no sector limit."""
+    if sector in settings.SECTOR_CAP_EXEMPT:
+        return float("inf")
+    return settings.limits()["max_sector_pct"] - used
+
+
 def _sector_ok(tickers: list[str], weights: list[int], sectors: dict[str, str]) -> bool:
     totals: dict[str, int] = {}
     for ticker, weight in zip(tickers, weights):
         totals[sectors[ticker]] = totals.get(sectors[ticker], 0) + weight
-    return all(total <= settings.limits()["max_sector_pct"] for total in totals.values())
+    return all(_sector_room(sector, total) >= 0 for sector, total in totals.items())
 
 
 def build_competition_portfolio(
@@ -121,6 +139,7 @@ def build_competition_portfolio(
     capital: float = STARTING_CAPITAL,
     incumbents: list[str] | None = None,
     weight_caps: dict[str, int] | None = None,
+    holding_sectors: dict[str, str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """
     Select by final_score under the class rules and the active strategy limits.
@@ -130,11 +149,13 @@ def build_competition_portfolio(
     being broken, and any shortfall is reported as a failure.
 
     With ``incumbents``, those holdings are kept first and open slots go only to
-    new names within BUY_RANK_CUTOFF.
+    new names within BUY_RANK_CUTOFF. ``holding_sectors`` gives the sector of kept
+    holdings outside ``sectors`` (held ETFs, for example).
     """
     limits = settings.limits()
     if incumbents is not None:
-        return _holdings_aware(scored, cash_target_pct, vetoed or {}, sectors, capital, incumbents, weight_caps or {})
+        return _holdings_aware(scored, cash_target_pct, vetoed or {}, sectors, capital, incumbents, weight_caps or {},
+                               holding_sectors or {})
     max_sector = limits["max_sector_pct"]
     vetoed = vetoed or {}
     cash_pct = max(limits["min_cash_pct"], limits["min_cash_pct"] if cash_target_pct is None else int(cash_target_pct))
@@ -154,7 +175,7 @@ def build_competition_portfolio(
             reason = f"veto: {vetoed[ticker]}"
         elif len(selected) < count:
             weight = slots[len(selected)]
-            if sector_totals.get(sector, 0) + weight > max_sector:
+            if _sector_room(sector, sector_totals.get(sector, 0)) < weight:
                 reason = f"sector limit: {sector} would exceed {max_sector}%"
             else:
                 selected.append(ticker)
@@ -163,26 +184,28 @@ def build_competition_portfolio(
             rejected.append({"ticker": ticker, "sector": sector, "rank": rank,
                              "final_score": row["final_score"], "reason": reason})
 
-    failures: list[str] = []
-    if len(selected) < limits["min_holdings"]:
-        failures.append(
-            f"Only {len(selected)} stocks survived vetoes and limits; the strategy limit requires "
-            f"at least {limits['min_holdings']}."
-        )
-    if len(selected) < settings.CLASS_RULES["min_stocks"]:
-        failures.append(
-            f"CLASS RULE RISK: only {len(selected)} stocks selected; the class requires at least "
-            f"{settings.CLASS_RULES['min_stocks']}."
-        )
+    failures = _count_failures(len(selected), "stocks survived vetoes and limits")
 
     # With fewer names than slots, deploy less rather than break a limit.
-    invested = min(equity_pct, len(selected) * limits["max_position_pct"])
+    invested = _max_invested(equity_pct, len(selected))
     while selected and not _sector_ok(selected, whole_percent_weights(invested, len(selected)), sectors):
         invested -= 1
     weights = whole_percent_weights(invested, len(selected)) if selected else []
 
     portfolio = _portfolio_frame(ranked, selected, weights, sectors, capital)
     return portfolio, pd.DataFrame(rejected, columns=REJECTED_COLUMNS), failures
+
+
+def _count_failures(count: int, what: str) -> list[str]:
+    """Shortfalls against the strategy's minimum count and, while active, the class minimum."""
+    limits = settings.limits()
+    failures = []
+    if limits["min_holdings"] is not None and count < limits["min_holdings"]:
+        failures.append(f"Only {count} {what}; the strategy limit requires at least {limits['min_holdings']}.")
+    if settings.CLASS_RULES_ACTIVE and count < settings.CLASS_RULES["min_stocks"]:
+        failures.append(f"CLASS RULE RISK: only {count} stocks selected; the class requires at least "
+                        f"{settings.CLASS_RULES['min_stocks']}.")
+    return failures
 
 
 def _portfolio_frame(ranked: pd.DataFrame, selected: list[str], weights: list[int], sectors: dict[str, str],
@@ -202,14 +225,13 @@ def _portfolio_frame(ranked: pd.DataFrame, selected: list[str], weights: list[in
 def _assign_weights(picks: list[str], equity_pct: int, sectors: dict[str, str],
                     caps: dict[str, int]) -> dict[str, int]:
     """Whole-percent weights in pick order, reduced to fit sector room and trim caps."""
-    limits = settings.limits()
-    invested = min(equity_pct, len(picks) * limits["max_position_pct"])
+    invested = _max_invested(equity_pct, len(picks))
     slots = whole_percent_weights(invested, len(picks))
     totals: dict[str, int] = {}
     weights: dict[str, int] = {}
     for ticker, slot in zip(picks, slots):
-        room = limits["max_sector_pct"] - totals.get(sectors[ticker], 0)
-        weight = min(slot, room, caps.get(ticker, slot))
+        room = _sector_room(sectors[ticker], totals.get(sectors[ticker], 0))
+        weight = int(min(slot, room, caps.get(ticker, slot)))
         if weight >= settings.MIN_TRADE_PCT:
             weights[ticker] = weight
             totals[sectors[ticker]] = totals.get(sectors[ticker], 0) + weight
@@ -218,14 +240,15 @@ def _assign_weights(picks: list[str], equity_pct: int, sectors: dict[str, str],
 
 def _holdings_aware(scored: pd.DataFrame, cash_target_pct: int | None, vetoed: dict[str, str],
                     sectors: dict[str, str], capital: float, incumbents: list[str],
-                    caps: dict[str, int]) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+                    caps: dict[str, int], holding_sectors: dict[str, str]) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """Keep incumbents, then fill open slots with the best new names within the buy cutoff."""
     limits = settings.limits()
     cash_pct = max(limits["min_cash_pct"], limits["min_cash_pct"] if cash_target_pct is None else int(cash_target_pct))
     equity_pct = min(limits["max_equity_pct"], 100 - cash_pct)
-    kept = [t for t in incumbents if t in scored.index][: limits["max_holdings"]]
-    target_count = max(holdings_needed(equity_pct), min(len(kept), limits["max_holdings"]))
-    all_sectors = {**sectors, **{t: sectors.get(t, "Other") for t in kept}}
+    most = limits["max_holdings"]
+    kept = [t for t in incumbents if t in scored.index][:most]
+    target_count = max(holdings_needed(equity_pct), len(kept) if most is None else min(len(kept), most))
+    all_sectors = {**sectors, **{t: sectors.get(t, holding_sectors.get(t, "Other")) for t in kept}}
     ranked = scored[scored.index.isin(list(sectors))]
 
     picks = list(kept)
@@ -240,8 +263,7 @@ def _holdings_aware(scored: pd.DataFrame, cash_target_pct: int | None, vetoed: d
             break
         elif len(picks) < target_count:
             trial = _assign_weights([*picks, ticker], equity_pct, all_sectors, caps)
-            slot = whole_percent_weights(min(equity_pct, (len(picks) + 1) * limits["max_position_pct"]),
-                                         len(picks) + 1)[len(picks)]
+            slot = whole_percent_weights(_max_invested(equity_pct, len(picks) + 1), len(picks) + 1)[len(picks)]
             if trial.get(ticker, 0) < slot:
                 reason = f"sector limit: {sectors[ticker]} would exceed {limits['max_sector_pct']}%"
             else:
@@ -252,12 +274,7 @@ def _holdings_aware(scored: pd.DataFrame, cash_target_pct: int | None, vetoed: d
 
     weights = _assign_weights(picks, equity_pct, all_sectors, caps)
     selected = list(weights)
-    failures: list[str] = []
-    if len(selected) < limits["min_holdings"]:
-        failures.append(f"Only {len(selected)} stocks fit; the strategy limit requires at least {limits['min_holdings']}.")
-    if len(selected) < settings.CLASS_RULES["min_stocks"]:
-        failures.append(f"CLASS RULE RISK: only {len(selected)} stocks selected; the class requires at least "
-                        f"{settings.CLASS_RULES['min_stocks']}.")
+    failures = _count_failures(len(selected), "stocks fit")
     source = scored.loc[selected].sort_values("final_score", ascending=False)
     ordered = [t for t in selected]
     portfolio = _portfolio_frame(source, ordered, [weights[t] for t in ordered], all_sectors, capital)

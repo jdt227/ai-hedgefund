@@ -117,8 +117,10 @@ def committee_section(memos: dict[str, dict], committee: dict, blocks: Untrusted
                                                     or "none"),
         "- Haircuts (holding weight must not exceed): " + (", ".join(f"{t} {w}%" for t, w in committee["haircuts"].items())
                                                            or "none"),
-        f"- At most {committee['max_swaps']} new names versus the quant model's suggested portfolio (LeBron's call "
-        "counts toward this).",
+        (f"- At most {committee['max_swaps']} new names versus the quant model's suggested portfolio (LeBron's call "
+         "counts toward this)." if committee.get("max_swaps") is not None else
+         "- No limit on new names: the quant portfolio is a reference. Choose names and weights from the eligible "
+         "list on the evidence."),
         f"- Cash between {committee['regime_cash_target']}% and "
         f"{committee['regime_cash_target'] + committee['max_extra_cash_pct']}%. Justify any cash above "
         f"{committee['regime_cash_target']}% in alpha terms.",

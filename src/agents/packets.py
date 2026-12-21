@@ -37,11 +37,22 @@ Basketball scouting is a reasoning metaphor, not a proven source of returns.
 
 
 def class_rules_status(evidence: RunEvidence) -> str:
-    """Floor, month-to-date buys, and banned holdings, from the account files."""
+    """Floor, month-to-date buys, and banned holdings, from the account files.
+
+    After the class, only banned holdings and the product rules apply.
+    """
     account = load_account(evidence.account_dir)
     positions = reconcile(account).positions
     stocks = [t for t in positions["ticker"] if counts_as_stock(t)]
     banned = {t: banned_reason(t) for t in positions["ticker"] if banned_reason(t)}
+    if not settings.CLASS_RULES_ACTIVE:
+        return "\n".join([
+            "# Product rules status", "",
+            "The class has ended: no minimum stock count and no monthly buy minimum.",
+            f"- Stocks held now: {len(stocks)} ({', '.join(stocks) or 'none'}).",
+            "- Banned holdings: " + ("; ".join(f"{t} ({r})" for t, r in banned.items()) or "none"),
+            f"- {settings.PRODUCT_RULES}",
+        ]) + "\n"
     tz = settings.CLASS_RULES["month_timezone"]
     month = evidence.now_utc.astimezone(ZoneInfo(tz)).strftime("%Y-%m")
     monthly = count_monthly_buys(account, month, tz, settings.CLASS_RULES["min_buy_orders_per_month"],
@@ -102,8 +113,14 @@ def write_packets(evidence: RunEvidence, run_dir: Path, sections: dict[str, str]
     eligible = evidence.final_scores[evidence.final_scores.index.isin(selectable_tickers(evidence))].copy()
     eligible["rank"] = range(1, len(eligible) + 1)
     eligible = eligible[~eligible.index.isin(list(evidence.vetoed))]
-    eligible.assign(sector=[evidence.universe.get(t) for t in eligible.index])[["rank", "sector", "final_score"]].to_csv(
-        out / "eligible_candidates.csv")
+    eligible = eligible.assign(sector=[evidence.universe.get(t) for t in eligible.index], asset="stock")
+    columns = ["rank", "sector", "final_score"]
+    if settings.USE_ETF_CANDIDATES and settings.ALLOW_ETF_HOLDINGS and len(evidence.etfs):
+        etfs = evidence.etfs[evidence.etfs["etf_rank"].notna() & ~evidence.etfs.index.isin(list(evidence.vetoed))]
+        etfs = etfs.assign(rank=etfs["etf_rank"].astype(int), asset="ETF")
+        eligible = pd.concat([eligible[columns + ["asset"]], etfs[columns + ["asset"]]])
+        columns = columns + ["asset"]
+    eligible[columns].to_csv(out / "eligible_candidates.csv")
     (out / "class_rules_status.md").write_text(class_rules_status(evidence), encoding="utf-8")
     (out / "prompt_sections.json").write_text(json.dumps(sections, indent=1), encoding="utf-8")
 

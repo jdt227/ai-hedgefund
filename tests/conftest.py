@@ -36,6 +36,11 @@ def legacy_configuration(monkeypatch, tmp_path):
 
     monkeypatch.setattr(settings, "PORTFOLIO_LIMITS", "legacy")
     monkeypatch.setattr(settings, "UNIVERSE_MODE", "legacy33")
+    # Class-era rules, which these tests were written for. tests/test_personal_rules.py switches.
+    monkeypatch.setattr(settings, "CLASS_RULES_ACTIVE", True)
+    monkeypatch.setattr(settings, "ALLOW_ETF_HOLDINGS", False)
+    monkeypatch.setattr(settings, "USE_ETF_CANDIDATES", False)
+    monkeypatch.setattr(settings, "AGENT_MAX_SWAPS", 3)
     # No test may read the real private account.
     monkeypatch.setattr("src.run_pipeline.ACCOUNT_DIR", tmp_path / "no_account")
 
