@@ -46,6 +46,14 @@ It writes `trade_list.csv` and `trade_list_summary.md`. This is a recommendation
 
 `python -m src.run_pipeline --placeholder` writes the old labeled placeholder files. `streamlit run app/dashboard.py` shows the Portfolio, Macro, and News tabs.
 
+### Showcase page
+
+```bash
+python -m src.showcase            # http://127.0.0.1:8050, add --open to launch a browser
+```
+
+A single page that explains the project and charts its evidence: the score formula, the weekly funnel with the latest run's counts, a breakdown of this week's top scores, the committee's vetoes and final allocation, and the 2011-2026 backtest (growth of $1, alpha by version with 95% intervals, survivorship bias, drawdowns, trailing alpha, calendar years). It reads only local files (`reports/`, `runs/`, the cached Ken French factors, the changelog), serves on localhost only, and shows percentages and counts, never dollar amounts or account values. Run the pipeline and `src.backtest.run` first; a missing source shows as unavailable. `/api/stats?refresh=1` rebuilds the numbers after a new run.
+
 ### Objective
 
 > Objective: maximize expected FF3 alpha. Returns explained by market, size (SMB), or value (HML) exposure earn no credit. Momentum and low-volatility returns are not FF3 factors, so they can show up as alpha. Cash and SPY have roughly zero alpha and scale the portfolio's alpha down, so hold extra cash only with a stated, evidence-based reason.

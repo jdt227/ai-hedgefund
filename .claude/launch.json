@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "showcase",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["-m", "src.showcase", "--port", "8050"],
+      "port": 8050
+    }
+  ]
+}

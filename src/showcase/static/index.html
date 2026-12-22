@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Hedgefund: how it works and what the backtest says</title>
+<meta name="description" content="A weekly S&P 500 ranking with an agent committee, graded on Fama-French 3-factor alpha. Model output for research, not investment advice.">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="masthead">
+  <div class="wrap masthead-row">
+    <a class="wordmark" href="#top">AI Hedgefund</a>
+    <nav aria-label="Sections">
+      <a href="#pipeline">Weekly run</a>
+      <a href="#score">Score</a>
+      <a href="#committee">Committee</a>
+      <a href="#evidence">Backtest</a>
+      <a href="#limits">Limits</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" id="top">
+    <div class="wrap">
+      <h1>A weekly S&amp;P&nbsp;500 ranking, graded on Fama–French alpha</h1>
+      <p class="lede">
+        AI Hedgefund scores every S&amp;P&nbsp;500 stock and <span data-bind="project.etf_candidates">19</span> ETFs
+        on momentum and volatility, adds macro, news, and public trade disclosures, and hands the
+        shortlist to a committee of <span data-bind="agents_count">seven</span> Claude agents. Python enforces every
+        rule, and a person places every trade by hand.
+      </p>
+
+      <figure class="formula" aria-label="The weekly score formula">
+        <div class="formula-line">
+          <span class="f-name">score</span>
+          <span class="f-op">=</span>
+          <span class="f-term"><span class="f-w">0.70</span><span class="f-z">z(</span>momentum<span class="f-z">)</span></span>
+          <span class="f-term"><span class="f-op">+</span><span class="f-w">0.15</span><span class="f-z">z(</span>last month<span class="f-z">)</span></span>
+          <span class="f-term"><span class="f-op">−</span><span class="f-w">0.15</span><span class="f-z">z(</span>volatility<span class="f-z">)</span></span>
+          <span class="f-term"><span class="f-op">+</span>overlays</span>
+        </div>
+        <figcaption class="formula-key">
+          <span><b>momentum</b> Return over the past 6 months, skipping the latest month</span>
+          <span><b>last month</b> Return over the latest 21 sessions</span>
+          <span><b>volatility</b> Annualized volatility of daily returns over 63 sessions</span>
+          <span><b>overlays</b> Small, capped nudges from sector trends, news, a scout rubric, and House trades</span>
+        </figcaption>
+      </figure>
+
+      <div class="hero-chart">
+        <div class="chart-head">
+          <h2 class="chart-title">Growth of $1 in the backtest, <span data-bind="bt_span">2011–2026</span></h2>
+          <p class="chart-sub">Log scale, after trading costs. Ten names at 10% each, rebalanced weekly by the score above.</p>
+        </div>
+        <div class="chips" id="variant-chips" role="group" aria-label="Lines to show"></div>
+        <div class="chart" id="chart-growth"></div>
+        <p class="verdict" id="verdict"></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="ledger-band" aria-label="Project by the numbers">
+    <div class="wrap">
+      <dl class="ledger" id="ledger"></dl>
+    </div>
+  </section>
+
+  <section class="section" id="pipeline">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>What happens in a weekly run</h2>
+        <p>Each step narrows the list. Counts are from the latest run, <span data-bind="run.run_date">—</span>.
+        Cheap checks run on every stock; slow, rate-limited research runs only on the names that could be bought.</p>
+      </div>
+      <ol class="funnel" id="funnel"></ol>
+    </div>
+  </section>
+
+  <section class="section" id="score">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Where this week’s top scores come from</h2>
+        <p>The 15 highest-scoring stocks, with each score split into its terms. Bars to the right of zero
+        raise the score; bars to the left lower it. Every input is a z-score across eligible stocks,
+        capped at ±<span data-bind="project.weights.z_cap">3</span>.</p>
+      </div>
+      <div class="two-col">
+        <div>
+          <div class="legend" id="score-legend"></div>
+          <div class="chart" id="chart-score"></div>
+        </div>
+        <aside class="notes">
+          <h3>Why these inputs</h3>
+          <p><b>Momentum</b> is one of the most widely documented return patterns, and it is not one of
+          the three Fama–French factors. Returns from it can therefore show up as alpha.</p>
+          <p><b>Low volatility</b> is a second documented pattern outside the three factors. The score
+          penalizes volatile stocks rather than rewarding size or value, which the grade would treat as
+          factor exposure.</p>
+          <p><b>Last month</b> is kept with a small weight. The backtest tried dropping it, and the score did
+          1.0 point a year worse without it (within noise).</p>
+          <p><b>Liquidity</b> is a filter, not a score. Rewarding it would tilt toward the largest companies,
+          a size bet the grade penalizes.</p>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="committee">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>The agent committee</h2>
+        <p>Seven Claude Code subagents review the shortlist in a fixed order. They read only packets Python
+        wrote, have no web access, and can change the outcome only in the ways listed. A Python validator
+        has the last word.</p>
+      </div>
+      <div class="two-col committee-grid">
+        <ol class="roles">
+          <li><h3>Macro strategist</h3><p>Reads the rules-based macro regime. May ask for up to 10 points more cash than the regime target.</p></li>
+          <li><h3>Equity research analysts</h3><p>One memo per ticker, five tickers per agent, run in parallel. Advice only.</p></li>
+          <li><h3>Scout</h3><p>Grades each name on a basketball-style scouting rubric and writes a draft board. Advice only.</p></li>
+          <li><h3>Politician tracker</h3><p>Checks House trade disclosures for confirmation or contradiction. Never infers intent. Advice only.</p></li>
+          <li><h3>Risk manager</h3><p>The devil’s advocate. Can veto a name or cut a holding’s weight, citing evidence. Python applies it.</p></li>
+          <li><h3>Captain</h3><p>A persona agent that makes one call: a swap, a reweight of up to 2 points, or nothing. The portfolio manager must accept it or say why not.</p></li>
+          <li><h3>Portfolio manager</h3><p>Reads only the assembled prompt and writes the final weights. If the validator rejects them, it gets the reasons and tries again, up to twice.</p></li>
+        </ol>
+        <div class="this-week">
+          <h3>This week’s decisions</h3>
+          <div id="committee-week"></div>
+        </div>
+      </div>
+
+      <div class="two-col alloc-grid">
+        <div>
+          <h3 class="chart-title">Final allocation, <span data-bind="run.run_date">—</span></h3>
+          <p class="chart-sub" id="alloc-sub">Whole-percent weights that passed the validator.</p>
+          <div class="chart" id="chart-alloc"></div>
+        </div>
+        <div>
+          <h3 class="chart-title">Weight by sector</h3>
+          <p class="chart-sub">Any one sector can hold at most <span data-bind="sector_cap">35%</span>. Broad ETFs count as multi-sector and are exempt.</p>
+          <div class="chart" id="chart-sectors"></div>
+        </div>
+      </div>
+
+      <div class="macro" id="macro"></div>
+    </div>
+  </section>
+
+  <section class="section" id="evidence">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Does it work? The backtest</h2>
+        <p>The weekly stock score replayed on <span data-bind="bt_span">2011–2026</span> data with the stocks that were
+        actually in the S&amp;P&nbsp;500 on each date, including ones that later left. Same rules as the live model:
+        10 names, buy at rank 15 or better, sell past rank 75, at most 3 per sector, 10 bps costs.</p>
+      </div>
+
+      <div class="chart-block">
+        <h3 class="chart-title">Fama–French alpha by version of the score</h3>
+        <p class="chart-sub">Annual alpha with a 95% confidence interval (Newey–West). An interval that crosses zero
+        means the alpha can’t be told apart from luck. Versions 1–7 are changes that were proposed and tested.</p>
+        <div class="chart" id="chart-alpha"></div>
+      </div>
+
+      <div class="chart-block">
+        <h3 class="chart-title">How much of the early result was survivorship bias</h3>
+        <p class="chart-sub">The same score tested on three universes. Using today’s index members at every date lets
+        the model buy companies on the run-up that later got them added. The equal-weight universe should earn
+        about zero alpha when the universe is unbiased.</p>
+        <div class="legend" id="bias-legend"></div>
+        <div class="chart" id="chart-bias"></div>
+      </div>
+
+      <div class="two-col even">
+        <div class="chart-block">
+          <h3 class="chart-title">Drawdown from the previous peak</h3>
+          <p class="chart-sub">Weekly lows.</p>
+          <div class="chart" id="chart-drawdown"></div>
+        </div>
+        <div class="chart-block">
+          <h3 class="chart-title">Trailing 3-year alpha</h3>
+          <p class="chart-sub">Annualized FF3 alpha over the past 756 sessions, monthly.</p>
+          <div class="chart" id="chart-rolling"></div>
+        </div>
+      </div>
+
+      <div class="chart-block">
+        <h3 class="chart-title">Calendar-year returns</h3>
+        <p class="chart-sub" id="calendar-sub">After costs.</p>
+        <div class="legend" id="calendar-legend"></div>
+        <div class="chart" id="chart-calendar"></div>
+      </div>
+
+      <div class="chart-block">
+        <h3 class="chart-title">Every version, side by side</h3>
+        <div class="table-wrap" id="variant-table"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="limits">
+    <div class="wrap two-col">
+      <div>
+        <div class="section-head">
+          <h2>What this does not show</h2>
+        </div>
+        <ul class="limits" id="limits-list">
+          <li><b>No version shows reliable alpha.</b> The best t-statistic is <span data-bind="best_t">0.81</span>; about 2 is the usual bar.</li>
+          <li><b>Many comparisons.</b> Eight versions were tested, so one could clear t = 2 by luck. Signal definitions and weights were fixed before the first run.</li>
+          <li><b>Most of the system has no history.</b> News, macro tilts, the scout, House disclosures, catalysts, ETFs, cash timing, and the agent committee are not in the backtest.</li>
+          <li><b>Some companies are missing.</b> About 15% of past index members have no free price history, mostly acquired companies.</li>
+          <li><b>Language-model judgment is untested.</b> The committee may add perspective. It is not evidence of skill.</li>
+          <li id="track-record"><b>The live track record is too short.</b></li>
+        </ul>
+      </div>
+      <div>
+        <div class="section-head">
+          <h2>How the strategy got here</h2>
+        </div>
+        <ol class="timeline" id="timeline"></ol>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap two-col">
+    <div>
+      <h2>Data sources in the latest run</h2>
+      <p class="chart-sub">All free. A source that failed is shown as unavailable; nothing is filled in.</p>
+      <ul class="sources" id="sources"></ul>
+    </div>
+    <div>
+      <h2>Run it yourself</h2>
+      <pre><code>.venv/bin/python -m src.run_pipeline
+.venv/bin/python -m src.backtest.run
+.venv/bin/python -m src.showcase</code></pre>
+      <p class="disclaimer">Model output for research, not investment advice. The tool recommends only: it never logs in to a
+      brokerage or places a trade. <span id="generated"></span></p>
+      <p class="disclaimer">The captain is a persona agent inspired by LeBron James’s on-court approach; not affiliated
+      with or endorsed by him.</p>
+    </div>
+  </div>
+</footer>
+
+<div class="tooltip" id="tooltip" role="status" aria-live="polite" hidden></div>
+<div class="load-error" id="load-error" hidden></div>
+
+<script src="/static/charts.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
